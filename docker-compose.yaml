@@ -1,0 +1,56 @@
+version: '3.8'
+
+services:
+  # 1. Сервис базы данных
+  db:
+    build:
+      context: .
+      dockerfile: Dockerfile.db
+    container_name: kv_database
+    ports:
+      - "6379:6379"
+    volumes:
+      # Сохраняем файл БД на диск хоста, чтобы данные не пропали при рестарте
+      - ./db_data:/app/data
+    networks:
+      - microservices_net
+    restart: always
+
+  # 2. Сервис статистики
+  stat_service:
+    build:
+      context: .
+      dockerfile: Dockerfile.stat
+    container_name: stat_service
+    ports:
+      - "8083:8082"
+    depends_on:
+      - db
+    environment:
+      - DB_HOST=db  # Имя сервиса БД в сети Docker
+    networks:
+      - microservices_net
+    restart: always
+
+  # 3. Сервис сокращения ссылок
+  shortener_service:
+    build:
+      context: .
+      dockerfile: Dockerfile.shortener
+    container_name: url_shortener
+    ports:
+      - "8080:8080"
+    depends_on:
+      - db
+      - stat_service
+    environment:
+      - DB_HOST=db           # Хост базы данных
+      - STAT_HOST=stat_service # Хост сервиса статистики
+    networks:
+      - microservices_net
+    restart: always
+
+# Общая сеть для контейнеров
+networks:
+  microservices_net:
+    driver: bridge

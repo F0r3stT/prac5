@@ -13,64 +13,61 @@
 
 using namespace std;
 
-//конструктор, запоминающий порт, сокет, в состояние ещё не создан и обнуляет счётчик
+// Конструктор
 StatServer::StatServer(int port, const string& dbHost, int dbPort) 
     : port(port), serverSocket(-1), dbClient(dbHost, dbPort), globalIdCounter(0) {}
 
 StatServer::~StatServer() {
-    if (serverSocket >= 0) close(serverSocket); // только валидный
+    if (serverSocket >= 0) close(serverSocket);
 }
 
 string StatServer::generateId() {
-    random_device dev; //случайный источник
-    mt19937 generator(dev()); // генератор псевдослучайных чисел
+    static random_device dev;
+    static mt19937 generator(dev());
     uniform_int_distribution<int> dist(0, 99999999);
-    return to_string(dist(generator)); //строка в число
+    return to_string(dist(generator));
 }
 
-// Загрузка и парсинг всех данных из БД
 vector<StatRecord> StatServer::loadAllRecords() {
     vector<StatRecord> records;
-    //запрос таблицы statistics
-    const string raw = dbClient.getAll(tableName);
+    string raw; 
+    try {
+        raw = dbClient.getAll(tableName);
+    } catch (...) {
+        return records;
+    }
 
-    int st = 0;
+    if (raw.empty()) return records;
 
-    while (st < raw.size()) {
-        int end = raw.find(';', st); //ищет конец фрагмента
-        if (end == string::npos) //записи в форме id=val;id=val..
-            end = raw.size();
+    size_t st = 0;
+    while (st < raw.length()) {
+        size_t end = raw.find(';', st);
+        if (end == string::npos) end = raw.length();
 
-        string segment = raw.substr(st, end - st); //сдвигаем и пропускаем ;
+        string segment = raw.substr(st, end - st);
         st = end + 1;
 
-        if (segment.empty()) 
-            continue;
+        if (segment.empty()) continue;
 
-        int eq = segment.find('='); //разделитель
-        if (eq == string::npos) 
-            continue;
+        size_t eq = segment.find('=');
+        if (eq == string::npos) continue;
 
-        string value = segment.substr(eq + 1); //берём val (без равно)
+        string valPart = segment.substr(eq + 1);
 
-        int p1 = value.find('|');
-        if (p1 == string::npos) 
-            continue;
-        int p2 = value.find('|', p1 + 1);
-        if (p2 == string::npos) 
-            continue;
-        int p3 = value.find('|', p2 + 1);
-        if (p3 == string::npos) 
-            continue; //если 3 палки нет 4 поле время
+        size_t p1 = valPart.find('|');
+        if (p1 == string::npos) continue;
+        size_t p2 = valPart.find('|', p1 + 1);
+        if (p2 == string::npos) continue;
+        size_t p3 = valPart.find('|', p2 + 1);
+        if (p3 == string::npos) continue;
 
         StatRecord rec;
-        rec.ip = value.substr(0, p1); //вырезаем значение от разделителей
-        rec.originalUrl = value.substr(p1 + 1, p2 - (p1 + 1));
-        rec.shortCode = value.substr(p2 + 1, p3 - (p2 + 1));
-        string timeVal = value.substr(p3 + 1);
+        rec.ip = valPart.substr(0, p1);
+        rec.originalUrl = valPart.substr(p1 + 1, p2 - (p1 + 1));
+        rec.shortCode = valPart.substr(p2 + 1, p3 - (p2 + 1));
+        string timeVal = valPart.substr(p3 + 1);
 
         try {
-            //время в число
             rec.timestamp = stol(timeVal);
         } catch (...) {
             rec.timestamp = 0;
@@ -78,40 +75,37 @@ vector<StatRecord> StatServer::loadAllRecords() {
 
         records.push_back(rec);
     }
-
     return records;
 }
 
-
-// Преобразование времени в интервал (HH:MM-HH:MM)
+//преобразование времени в интервал 
 string StatServer::formatTimeInterval(long timestamp) {
+    if (timestamp == 0) return "Unknown";
+    
     time_t t = (time_t)timestamp;
-    struct tm* tm_info = localtime(&t); //перевод в локально время
+    struct tm* tm_info = localtime(&t);
     
-    char buffer[20];
-    //время с обрезанными секундами
-    strftime(buffer, 20, "%H:%M", tm_info);
-    string st = string(buffer);
+    char buffer[64];
+    strftime(buffer, sizeof(buffer), "%H:%M", tm_info);
+    string startT = buffer;
     
-    //конец минуты
+    //+1 минута для конца интервала
     t += 60;
     tm_info = localtime(&t);
-    strftime(buffer, 20, "%H:%M", tm_info);
-    string end = string(buffer);
+    strftime(buffer, sizeof(buffer), "%H:%M", tm_info);
+    string endT = buffer;
     
-    //интервал
-    return st + "-" + end;
+    return startT + "-" + endT;
 }
 
-//парсер для извлечения списка изменения
+// Парсинг JSON списка измерений
 vector<string> StatServer::parseDimensions(const string& jsonBody) {
     vector<string> dims;
     size_t stPos = jsonBody.find("[");
     size_t endPos = jsonBody.find("]");
     
     if (stPos == string::npos || endPos == string::npos) {
-        //сортировка
-        return {"URL", "SourceIP", "TimeInterval"};
+        return {}; //возвращаем пустой список если не нашли массив
     }
     
     string content = jsonBody.substr(stPos + 1, endPos - stPos - 1);
@@ -119,10 +113,9 @@ vector<string> StatServer::parseDimensions(const string& jsonBody) {
     string segment;
     
     while(getline(ss, segment, ',')) {
-        //удаляем кавычки и пробелы
         string clean;
         for (char c : segment) {
-            if (c != '"' && c != ' ' && c != '\n' && c != '\r') {
+            if (c != '"' && c != ' ' && c != '\n' && c != '\r' && c != '\t') {
                 clean += c;
             }
         }
@@ -131,17 +124,18 @@ vector<string> StatServer::parseDimensions(const string& jsonBody) {
     return dims;
 }
 
-// Рекурсивная функция группировки
+//рекурсивное построение дерева
 void StatServer::buildTreeRecursive(ReportNode* node, const vector<StatRecord>& records, const vector<string>& dimensions, int dimIndex) {
-    // Базовый случай: кончились измерения
-    node->count = records.size(); // Количество записей в этом узле
+    // Количество записей, попавших в этот узел 
+    node->count = (int)records.size(); 
+
+    // Базовый случай: если измерения кончились или записей нет
     if (dimIndex >= dimensions.size() || records.empty()) {
         return;
     }
 
     string currentDim = dimensions[dimIndex];
     
-    // Группируем записи по значению текущего измерения
     map<string, vector<StatRecord>> groups;
     
     for (const auto& rec : records) {
@@ -152,11 +146,13 @@ void StatServer::buildTreeRecursive(ReportNode* node, const vector<StatRecord>& 
             key = rec.ip;
         } else if (currentDim == "TimeInterval") {
             key = formatTimeInterval(rec.timestamp);
+        } else {
+            key = "Unknown";
         }
         groups[key].push_back(rec);
     }
 
-    // Для каждой группы создаем дочерний узел и запускаем рекурсию
+    //Создаем дочерние узлы
     for (const auto& entry : groups) {
         string groupKey = entry.first;
         const vector<StatRecord>& groupRecords = entry.second;
@@ -164,95 +160,45 @@ void StatServer::buildTreeRecursive(ReportNode* node, const vector<StatRecord>& 
         ReportNode* child = new ReportNode();
         child->dimensionType = currentDim;
         child->value = groupKey;
-        // PID и ID проставим позже при формировании JSON
         
+        //cвязываем с родителем 
         node->child[groupKey] = child;
         
-        // Рекурсия: углубляемся на уровень ниже
         buildTreeRecursive(child, groupRecords, dimensions, dimIndex + 1);
     }
 }
 
-//превращаем дерево в JSON
-void StatServer::flattenTreeToJson(ReportNode* node, stringstream& jsonStream) {
-    // Если это не корень (корень фиктивный), выводим данные
-    if (node->id != 0) {
-        jsonStream << "{";
-        jsonStream << "Id: " << node->id << ",";
-        
-        if (node->pid == 0) //корень
-            jsonStream << "Pid: null,";
-        else jsonStream << "Pid: " << node->pid << ",";
+void flattenTree(ReportNode* node, int parentId, int& idCounter, vector<ReportNode*>& outList) {
 
-        //заполняем поля в зависимости от типа уровня
-        if (node->dimensionType == "URL") 
-            jsonStream << "URL: " << node->value << ",";
-        else 
-            jsonStream << "URL: null,";
-            
-        if (node->dimensionType == "SourceIP") 
-            jsonStream << "SourceIP: " << node->value << "\",";
-        else 
-            jsonStream << "\"SourceIP\": null,";
-            
-        if (node->dimensionType == "TimeInterval") 
-            jsonStream << "\"TimeInterval\": \"" << node->value << "\",";
-        else 
-            jsonStream << "\"TimeInterval\": null,";
-            
-        jsonStream << "\"Count\": " << node->count;
-        jsonStream << "}";
-    }
-
-    //обрабатываем детей (чтоб запятых не было)
-    bool isFirst = (node->id == 0); 
-    
-    for (auto const& [key, child] : node->child) {
-        //присвоение айди
-        globalIdCounter++;
-        child->id = globalIdCounter; //номер
-        if (node->id == 0)
-            child->pid = 0; //корень, ребёнок родитель
-        else
-            child->pid = node->id;
-        if (!isFirst) {
-            jsonStream << ",";
-        }
-        if (node->id != 0) {
-        }
+    for (auto& pair : node->child) {
+        ReportNode* child = pair.second;
         
+        idCounter++;
+        child->id = idCounter;
+        child->pid = parentId; 
         
+        outList.push_back(child);
+        
+        flattenTree(child, child->id, idCounter, outList);
     }
 }
-
-//сбор узлов в список
-void collectNodes(ReportNode* node, vector<ReportNode*>& result) {
-    if (node->id != 0) {
-        result.push_back(node);
-    }
-    for (auto const& [key, child] : node->child) {
-    //назначение айди
-        collectNodes(child, result);
-    }
-}
-
 
 void StatServer::handleClient(int clientSocket) {
     char buffer[4096];
     memset(buffer, 0, sizeof(buffer));
     
-    size_t bytesRead = recv(clientSocket, buffer, sizeof(buffer) - 1, 0); //читаем запрос
-    if (bytesRead <= 0) 
-    { 
-        close(clientSocket); 
-            return; 
+    ssize_t bytesRead = recv(clientSocket, buffer, sizeof(buffer) - 1, 0);
+    if (bytesRead <= 0) {
+        close(clientSocket);
+        return;
     }
 
     string request(buffer);
     string body;
-    int bodyPos = request.find("\r\n\r\n"); //конец http заголовок
-    if (bodyPos != string::npos) 
+    size_t bodyPos = request.find("\r\n\r\n");
+    if (bodyPos != string::npos) {
         body = request.substr(bodyPos + 4);
+    }
 
     stringstream ss(request);
     string meth, path;
@@ -260,87 +206,82 @@ void StatServer::handleClient(int clientSocket) {
 
     string response;
 
-    //сохраняем событие
+    //Сохранение статистики
     if (meth == "POST" && path == "/") {
         if (!body.empty()) {
             dbClient.saveUrl(tableName, generateId(), body);
-            response = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nOK";
+            response = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
         } else {
-            response = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nEmpty";
+            response = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
         }
     }
-    //генерация отчёты
+    //Генерация отчета
     else if (meth == "POST" && path == "/report") {
         try {
-            //получение списка измерений из запроса
             vector<string> dimensions = parseDimensions(body);
-            if (dimensions.empty()) 
+            if (dimensions.empty()) {
                 dimensions = {"URL", "SourceIP", "TimeInterval"};
+            }
 
-            //загружаем все данные
             vector<StatRecord> records = loadAllRecords();
 
-            //дерево
-            ReportNode root;
-            root.id = 0; 
+            ReportNode root; 
+            // Фиктивный корень
+            root.id = 0;
             buildTreeRecursive(&root, records, dimensions, 0);
 
-            //подставляем айди и собираем список
-            globalIdCounter = 0;
+            //превращаем дерево в плоский список
             vector<ReportNode*> flatList;
-            
-            //очередь для обхода в ширину
-            auto assignIds = [&](auto&& self, ReportNode* n) -> void {
-                 for (auto const& [key, child] : n->child) {
-                     globalIdCounter++;
-                     child->id = globalIdCounter;
-                     // Если n - корень (id=0), то у ребенка pid = null (в логике вывода)
-                     child->pid = n->id; 
-                     
-                     flatList.push_back(child);
-                     self(self, child);
-                 }
-            };
-            assignIds(assignIds, &root);
+            int idCounter = 0;
+            flattenTree(&root, 0, idCounter, flatList);
 
-
+            //json
             stringstream json;
-            json << "[";
+            json << "[\n";
             for (size_t i = 0; i < flatList.size(); ++i) {
-                ReportNode* node = flatList[i];
-                if (i > 0) json << ",";
+                ReportNode* n = flatList[i];
                 
-                json << "{";
-                json << "\"Id\": " << node->id << ",";
+                json << "  {\n";
+                json << "    \"Id\": " << n->id << ",\n";
                 
-                if (node->pid == 0) json << "\"Pid\": null,";
-                else json << "\"Pid\": " << node->pid << ",";
+                if (n->pid == 0) 
+                    json << "    \"Pid\": null,\n";
+                else 
+                    json << "    \"Pid\": " << n->pid << ",\n";
                 
-                // Заполняем поля
                 string u = "null", s = "null", t = "null";
-                if (node->dimensionType == "URL") 
-                    u = "\"" + node->value + "\"";
-                if (node->dimensionType == "SourceIP") 
-                    s = "\"" + node->value + "\"";
-                if (node->dimensionType == "TimeInterval") 
-                    t = "\"" + node->value + "\"";
                 
-                json << "\"URL\": " << u << ",";
-                json << "\"SourceIP\": " << s << ",";
-                json << "\"TimeInterval\": " << t << ",";
-                json << "\"Count\": " << node->count;
-                json << "}";
+                if (n->dimensionType == "URL") 
+                    u = "\"" + n->value + "\"";
+                else if (n->dimensionType == "SourceIP") 
+                    s = "\"" + n->value + "\"";
+                else if (n->dimensionType == "TimeInterval") 
+                    t = "\"" + n->value + "\"";
+                
+                json << "    \"URL\": " << u << ",\n";
+                json << "    \"SourceIP\": " << s << ",\n";
+                json << "    \"TimeInterval\": " << t << ",\n";
+                json << "    \"Count\": " << n->count << "\n";
+                
+                json << "  }";
+                if (i < flatList.size() - 1) json << ",";
+                json << "\n";
             }
             json << "]";
 
-            response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n" + json.str();
-            
+            string jsonStr = json.str();
+            response = "HTTP/1.1 200 OK\r\n"
+                       "Content-Type: application/json\r\n"
+                       "Content-Length: " + to_string(jsonStr.length()) + "\r\n"
+                       "Connection: close\r\n\r\n" + jsonStr;
+
         } catch (const exception& e) {
-            response = "HTTP/1.1 500 Error\r\nConnection: close\r\n\r\n" + string(e.what());
+            string err = e.what();
+            response = "HTTP/1.1 500 Internal Error\r\nContent-Length: " + to_string(err.length()) + "\r\nConnection: close\r\n\r\n" + err;
         }
     }
     else {
-        response = "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nNot Found";
+        response = "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n";
     }
 
     send(clientSocket, response.c_str(), response.length(), 0);
@@ -349,30 +290,32 @@ void StatServer::handleClient(int clientSocket) {
 
 void StatServer::run() {
     serverSocket = socket(AF_INET, SOCK_STREAM, 0);
-    if (serverSocket < 0) 
-        return;
+    if (serverSocket < 0) return;
+
     int opt = 1;
-    //разрешение на переиспользование пота
     setsockopt(serverSocket, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
     struct sockaddr_in addr;
-    addr.sin_family = AF_INET; 
-    addr.sin_addr.s_addr = INADDR_ANY; //слушать на всех сетевых иньерфейсах
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
     addr.sin_port = htons(port);
 
     if (bind(serverSocket, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        cout << "Ошибка bind порта " << port << endl;
+        cout << "Error: Bind failed on port " << port << endl;
         return;
     }
-    if (listen(serverSocket, 10) < 0) 
-        return;
 
-    cout << "Сервер статистики запущен на порту " << port << endl;
+    if (listen(serverSocket, 10) < 0) return;
+
+    cout << "Stat Server running on port " << port << endl;
+
     while (true) {
         struct sockaddr_in clientAddr;
         socklen_t len = sizeof(clientAddr);
-        //ждёт подключения через accept
         int clientSock = accept(serverSocket, (struct sockaddr*)&clientAddr, &len);
-        if (clientSock >= 0) 
+        if (clientSock >= 0) {
             handleClient(clientSock);
+        }
     }
 }

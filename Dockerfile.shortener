@@ -1,0 +1,15 @@
+#сборка
+FROM gcc:12 as builder
+WORKDIR /app
+COPY main_shortener.cpp c_server.cpp c_server.h shortener.cpp shortener.h \
+     db_client.cpp db_client.h stat_sender.cpp stat_sender.h ./
+
+RUN g++ main_shortener.cpp c_server.cpp shortener.cpp db_client.cpp stat_sender.cpp \
+    -o shortener_app -pthread -std=c++17
+
+#запуск
+FROM debian:bookworm-slim
+WORKDIR /app
+COPY --from=builder /app/shortener_app .
+EXPOSE 8080
+CMD ["./shortener_app"]

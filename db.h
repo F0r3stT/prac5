@@ -27,7 +27,6 @@ public:
     // Сохранение данных в файл
     void saveData(const string& path);
     
-    // Главный метод выполнения команд (HSET, HGET, HGETALL)
     string executeQuery(string queryStr);
 };
 

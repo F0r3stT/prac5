@@ -1,0 +1,13 @@
+#сборка
+FROM gcc:12 as builder
+WORKDIR /app
+COPY main_stat.cpp stat_server.cpp stat_server.h db_client.cpp db_client.h ./
+
+RUN g++ main_stat.cpp stat_server.cpp db_client.cpp \
+    -o stat_app -pthread -std=c++17
+
+FROM debian:bookworm-slim
+WORKDIR /app
+COPY --from=builder /app/stat_app .
+EXPOSE 8082
+CMD ["./stat_app", "8082"]

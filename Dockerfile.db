@@ -1,0 +1,17 @@
+#сборка
+FROM gcc:12 as builder
+WORKDIR /app
+COPY server.cpp server.h db.cpp db.h ./
+#компиляция
+RUN g++ server.cpp db.cpp -o db_server -pthread -std=c++17
+
+#запуск
+FROM debian:bookworm-slim
+WORKDIR /app
+COPY --from=builder /app/db_server .
+#директория
+RUN mkdir data
+#порт
+EXPOSE 6379
+#запуск
+CMD ["./db_server", "data/data.db", "6379"]

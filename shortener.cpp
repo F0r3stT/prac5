@@ -4,7 +4,19 @@
 
 using namespace std;
 
-const string charac = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+static const string charac = []() {
+    string s;
+    s.reserve(26 + 26 + 10);
+
+    for (char c = 'a'; c <= 'z'; ++c) 
+        s.push_back(c);
+    for (char c = 'A'; c <= 'Z'; ++c) 
+        s.push_back(c);
+    for (char c = '0'; c <= '9'; ++c) 
+        s.push_back(c);
+
+    return s;
+}();
 
 UrlShortener::UrlShortener(const string& dbHost, int dbPort)
     : dbClient(dbHost, dbPort) {}
@@ -29,7 +41,6 @@ string UrlShortener::shortenUrl(const string& originalUrl) {
     for (int iter = 0; iter < 10; ++iter) {
         string code = generateShortCode();
         if (dbClient.getUrl(code).empty()) {  //проверка кода на уникальность
-            // Указываем таблицу "urls" явно
             if (dbClient.saveUrl("urls", code, originalUrl)) {
                 return code;
             }
